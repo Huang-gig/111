@@ -1,4 +1,4 @@
-﻿<!DOCTYPE html>
+<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
@@ -76,6 +76,7 @@
         .status-done { background: #f5f5f5; color: #999; }
         .status-inf { background: #e8f5e9; color: #4caf50; }
         .status-dan { background: #fff8e1; color: #ffb300; border: 1px solid #ffca28;}
+        .status-win { background: #ffebee; color: #e53935; }
         .btn-rollover { background: #e3f2fd; color: #1e88e5; border: none; border-radius: 4px; padding: 4px 8px; font-size: 12px; cursor: pointer; margin-right: 5px; font-weight: bold;}
         .btn-inf { background: #e8f5e9; color: #4caf50; border: none; border-radius: 4px; padding: 4px 8px; font-size: 12px; cursor: pointer; margin-right: 5px; font-weight: bold;}
         .btn-inf.active { background: #4caf50; color: white;}
@@ -83,6 +84,9 @@
         .btn-copy-all { width: 100%; background: #f8f9fa; color: #333; border: 1px dashed #ccc; padding: 10px; border-radius: 8px; font-size: 14px; font-weight: bold; margin-top: 10px; cursor: pointer; }
         .history-card { background: var(--card-bg); border-radius: 16px; padding: 20px; box-shadow: 0 4px 15px rgba(0,0,0,0.05); }
         .history-title { font-size: 16px; font-weight: bold; margin-bottom: 15px; border-left: 4px solid var(--red-color); padding-left: 10px; display: flex; justify-content: space-between; align-items: center;}
+        .history-item { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px dashed #eee; flex-wrap: wrap; gap: 6px;}
+        .history-item:last-child { border-bottom: none; }
+        .history-info { font-size: 13px; color: #666; display: flex; flex-direction: column; gap: 2px;}
         .toggle-history-btn { width: 100%; text-align: center; color: var(--blue-color); font-size: 13px; font-weight: bold; margin-top: 10px; cursor: pointer; padding: 5px; background: #f0f7ff; border-radius: 6px;}
         .modal-overlay { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.6); z-index: 1000; justify-content: center; align-items: center; backdrop-filter: blur(3px); }
         .modal-content { background: white; width: 90%; max-width: 450px; border-radius: 20px; padding: 20px; text-align: center; box-shadow: 0 10px 30px rgba(0,0,0,0.2); position: relative; overflow: hidden; max-height: 90vh; overflow-y: auto;}
@@ -284,6 +288,7 @@
     const OFFICIAL_API = "https://www.cwl.gov.cn/cwl_admin/front/cwlkj/search/kjxx/findDrawNotice?name=ssq&issueCount=10";
     const WORKER_PROXY = "https://lottery-proxy.1106293639.workers.dev/?target=";
     const CACHE_KEY = "ssq_online_cache";
+    const LOCAL_DRAWS_KEY = "ssq_local_draws";   // 改为数组，保存多期手动录入
     const FETCH_TIMEOUT = 8000;
 
     // 写死的兜底历史数据（已按福彩官网核对到 2026147 期）
@@ -300,18 +305,29 @@
         { code: "2026138", date: "2026-12-01", red: [2, 14, 19, 21, 24, 27], blue: 10 }
     ];
 
-    // 本地手动录入的开奖（若比默认数据新则覆盖到第一项）
-    let localDraw = JSON.parse(localStorage.getItem('ssq_local_draw'));
-    if (localDraw) {
-        if (parseInt(localDraw.code) >= parseInt(latestHistory[0].code)) {
-            if (parseInt(localDraw.code) === parseInt(latestHistory[0].code)) {
-                latestHistory[0] = localDraw;
-            } else {
-                latestHistory.unshift(localDraw);
-                latestHistory = latestHistory.slice(0, 10);
-            }
+    // 读取本地手动录入的开奖历史（数组，按期号去重）
+    let localDraws = [];
+    try {
+        const raw = JSON.parse(localStorage.getItem(LOCAL_DRAWS_KEY) || '[]');
+        if (Array.isArray(raw)) localDraws = raw;
+    } catch (e) { localDraws = []; }
+    // 兼容旧版本：把曾经单条保存的 ssq_local_draw 迁移进数组
+    try {
+        const oldSingle = JSON.parse(localStorage.getItem('ssq_local_draw') || 'null');
+        if (oldSingle && oldSingle.code) {
+            localDraws.push(oldSingle);
+            localStorage.removeItem('ssq_local_draw');
         }
+    } catch (e) {}
+
+    // 合并内置历史 + 本地录入：按期号去重，本地录入优先覆盖同号期，按期号倒序
+    function mergeHistory(builtin, locals) {
+        const map = new Map();
+        (builtin || []).forEach(d => { if (d && d.code) map.set(String(d.code), d); });
+        (locals || []).forEach(d => { if (d && d.code) map.set(String(d.code), d); });
+        return [...map.values()].sort((a, b) => parseInt(b.code) - parseInt(a.code)).slice(0, 30);
     }
+    latestHistory = mergeHistory(latestHistory, localDraws);
 
     let myWatchlist = JSON.parse(localStorage.getItem('ssq_watchlist')) || [];
     let currentDraw = latestHistory[0];
@@ -319,6 +335,9 @@
     let selectedDans = [], selectedTuos = [], selectedBlues = [];
     let hotReds = [], coldReds = [], hotBlues = [], coldBlues = [];
     let isHistoryExpanded = false;
+
+    // 内存中保存当前页面已生成的机选号码（追号/删除时原样重绘，不再重新随机）
+    let currentPicks = [];
 
     // 录入开奖的点选状态
     let drawReds = [], drawBlue = null;
@@ -341,7 +360,7 @@
             const json = await res.json();
             const raw = json.result || json.data;
             if (!Array.isArray(raw) || raw.length < 1) throw new Error("数据为空");
-            latestHistory = raw.slice(0, 10).map(it => {
+            const online = raw.slice(0, 10).map(it => {
                 const nums = String(it.red || it.haoma || "").split(",");
                 return {
                     code: it.code || it.qihao,
@@ -350,12 +369,7 @@
                     blue: Number(it.blue != null ? it.blue : nums[6])
                 };
             });
-            if (localDraw) {
-                if (parseInt(localDraw.code) >= parseInt(latestHistory[0].code)) {
-                    if (parseInt(localDraw.code) === parseInt(latestHistory[0].code)) latestHistory[0] = localDraw;
-                    else { latestHistory.unshift(localDraw); latestHistory = latestHistory.slice(0, 10); }
-                }
-            }
+            latestHistory = mergeHistory(online, localDraws);
             currentDraw = latestHistory[0];
             localStorage.setItem(CACHE_KEY, JSON.stringify(latestHistory));
             statusDom.innerText = `✅ 通道同步成功 (第 ${currentDraw.code} 期)`;
@@ -367,12 +381,16 @@
             console.error("联网刷新失败:", err);
             const cache = localStorage.getItem(CACHE_KEY);
             if (cache) {
-                latestHistory = JSON.parse(cache);
+                let cached = [];
+                try { cached = JSON.parse(cache); } catch (e) { cached = []; }
+                latestHistory = mergeHistory(cached, localDraws);
                 currentDraw = latestHistory[0];
                 statusDom.innerText = "⚠️ 联网失败，使用本地缓存";
                 statusDom.style.color = "#f39c12";
                 analyzeHotCold(); renderHistory();
             } else {
+                latestHistory = mergeHistory(latestHistory, localDraws);
+                currentDraw = latestHistory[0];
                 statusDom.innerText = "❌ 联网失败，使用内置兜底数据";
                 statusDom.style.color = "#e74c3c";
             }
@@ -476,8 +494,24 @@
         let dateStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 
         let newDraw = { code: code, date: dateStr, red: reds, blue: drawBlue };
-        localStorage.setItem('ssq_local_draw', JSON.stringify(newDraw));
-        location.reload();
+
+        // 按期号去重写入数组，同号期覆盖旧记录，再倒序保留最近 30 期
+        localDraws = localDraws.filter(d => String(d.code) !== String(code));
+        localDraws.push(newDraw);
+        localDraws.sort((a, b) => parseInt(b.code) - parseInt(a.code));
+        localDraws = localDraws.slice(0, 30);
+        localStorage.setItem(LOCAL_DRAWS_KEY, JSON.stringify(localDraws));
+
+        // 同步合并到当前内存数据，保证录入后历史连贯（不再依赖刷新/联网）
+        latestHistory = mergeHistory(latestHistory, localDraws);
+        currentDraw = latestHistory[0];
+        analyzeHotCold(); renderHistory(); renderWatchlist();
+        closeDrawInput();
+        showToast("开奖结果已保存");
+
+        // 录入新一期后，自动比对一次追号
+        let hasComparable = myWatchlist.some(t => t.issueWhenAdded !== currentDraw.code || t.isInfinite);
+        if (myWatchlist.length > 0 && hasComparable) setTimeout(() => checkPrize(true), 300);
     }
 
     function renderHistory() {
@@ -533,8 +567,8 @@
     }
 
     function updateLedger(costAdd, winAdd) {
-        if (costAdd) ledger.cost += costAdd;
-        if (winAdd) ledger.win += winAdd;
+        ledger.cost += (costAdd || 0);
+        ledger.win += (winAdd || 0);
         localStorage.setItem('ssq_ledger', JSON.stringify(ledger));
         renderLedger();
     }
@@ -589,21 +623,39 @@
         return { dans: [], tuos: reds, blue: blues, multiple: multiple };
     }
 
+    // 判断某注是否已在追号列表里
+    function isWatchSaved(ticket) {
+        return myWatchlist.some(w =>
+            (w.dans || []).join() === (ticket.dans || []).join() &&
+            w.tuos.join() === ticket.tuos.join() &&
+            w.blue.join() === ticket.blue.join() &&
+            w.multiple === ticket.multiple
+        );
+    }
+
     function generate(count) {
         if (latestHistory.length === 0) { showToast("暂无数据，请先录入开奖"); return; }
         const useProb = document.getElementById('probSwitch').checked;
-        let displayDiv = document.getElementById('pickDisplay');
+        currentPicks = [];
+        for (let i = 0; i < count; i++) {
+            currentPicks.push(generateOneTicket(useProb));
+        }
+        renderPicks();
+    }
+
+    // 用内存中已生成的 currentPicks 原样重绘，追号/删除后不会重新随机
+    function renderPicks() {
+        const displayDiv = document.getElementById('pickDisplay');
         displayDiv.innerHTML = '';
         document.getElementById('resultBox').style.display = 'block';
-        for (let i = 0; i < count; i++) {
-            let ticket = generateOneTicket(useProb);
-            let isSaved = myWatchlist.some(w => w.tuos.join() === ticket.tuos.join() && w.blue.join() === ticket.blue.join() && w.multiple === ticket.multiple);
+        currentPicks.forEach(ticket => {
+            let isSaved = isWatchSaved(ticket);
             let redHtml = ticket.tuos.map(n => `<span class="ball red">${String(n).padStart(2,'0')}</span>`).join('');
             let blueHtml = ticket.blue.map(n => `<span class="ball blue">${String(n).padStart(2,'0')}</span>`).join('');
             let notes = combination(ticket.tuos.length, 6) * ticket.blue.length;
             let price = notes * 2 * ticket.multiple;
             displayDiv.innerHTML += `<div class="result-item"><div class="result-top"><div class="ball-group">${redHtml}<span class="ball plus">+</span>${blueHtml}</div></div><div class="watch-bottom"><span class="price-tag">${ticket.multiple}倍 | ${notes}注 | ￥${price}元</span><div class="action-btns"><button class="btn-small btn-copy" onclick='copyTicket(${JSON.stringify(ticket)})'>复制</button><button class="btn-small btn-save" onclick='saveWatch(${JSON.stringify(ticket)})' ${isSaved ? 'disabled' : ''}>${isSaved ? '已追号' : '⭐ 追号'}</button></div></div></div>`;
-        }
+        });
     }
 
     function copyToClipboard(text) {
@@ -650,11 +702,12 @@
         ticket.isInfinite = false;
         myWatchlist.push(ticket);
         localStorage.setItem('ssq_watchlist', JSON.stringify(myWatchlist));
-        let notes = combination(ticket.tuos.length + ticket.dans.length, 6) * ticket.blue.length;
-        if (ticket.dans.length > 0) notes = combination(ticket.tuos.length, 6 - ticket.dans.length) * ticket.blue.length;
+        let notes = combination(ticket.tuos.length, 6) * ticket.blue.length;
+        if (ticket.dans && ticket.dans.length > 0) notes = combination(ticket.tuos.length, 6 - ticket.dans.length) * ticket.blue.length;
         updateLedger(notes * 2 * ticket.multiple, 0);
         renderWatchlist();
-        if(document.getElementById('resultBox').style.display === 'block') generate(document.querySelectorAll('.result-item').length);
+        // 关键修复：只重绘当前机选列表的按钮状态，不再重新随机其他注
+        renderPicks();
         showToast("追号成功，已扣除本金");
     }
 
@@ -663,13 +716,14 @@
             myWatchlist.splice(index, 1);
             localStorage.setItem('ssq_watchlist', JSON.stringify(myWatchlist));
             renderWatchlist();
-            if(document.getElementById('resultBox').style.display === 'block') generate(document.querySelectorAll('.result-item').length);
+            renderPicks();
         }
     }
 
     function rolloverTicket(index) {
         if (!currentDraw) { showToast("数据尚未加载完毕"); return; }
         myWatchlist[index].issueWhenAdded = currentDraw.code;
+        myWatchlist[index].lastWinIssue = null;
         localStorage.setItem('ssq_watchlist', JSON.stringify(myWatchlist));
         renderWatchlist();
         showToast("已追加，下期自动比对");
@@ -703,9 +757,10 @@
             if (ticket.dans && ticket.dans.length > 0) notes = combination(ticket.tuos.length, 6 - ticket.dans.length) * ticket.blue.length;
             let price = notes * 2 * ticket.multiple;
             let statusTag = "", actionBtns = "";
+            const wonThisIssue = ticket.lastWinIssue && ticket.lastWinIssue === (currentDraw ? currentDraw.code : null);
             if (ticket.isInfinite) { statusTag = `<span class="status-tag status-inf">永久守号</span>`; actionBtns = `<button class="btn-inf active" onclick="toggleInfinite(${index})">∞ 已开启</button>`; }
             else if (currentDraw && ticket.issueWhenAdded === currentDraw.code) { statusTag = `<span class="status-tag status-wait">等待下期开奖</span>`; actionBtns = `<button class="btn-inf" onclick="toggleInfinite(${index})">∞ 开启守号</button>`; }
-            else { statusTag = `<span class="status-tag status-done">已比对</span>`; actionBtns = `<button class="btn-rollover" onclick="rolloverTicket(${index})">🔄 追加</button><button class="btn-inf" onclick="toggleInfinite(${index})">∞ 开启守号</button>`; }
+            else { statusTag = wonThisIssue ? `<span class="status-tag status-win">🎉 本期中奖</span>` : `<span class="status-tag status-done">已比对</span>`; actionBtns = `<button class="btn-rollover" onclick="rolloverTicket(${index})">🔄 追加</button><button class="btn-inf" onclick="toggleInfinite(${index})">∞ 开启守号</button>`; }
             let danTag = (ticket.dans && ticket.dans.length > 0) ? `<span class="status-tag status-dan">含胆码</span>` : '';
             display.innerHTML += `<div class="watch-item"><div class="ball-group">${danHtml}${tuoHtml}<span class="ball plus">+</span>${blueHtml}${statusTag}${danTag}</div><div class="watch-bottom"><span class="price-tag">${ticket.multiple}倍 | ￥${price}</span><div style="display:flex; align-items:center;">${actionBtns}<button class="btn-del" onclick="removeWatch(${index})">×</button></div></div></div>`;
         });
@@ -728,28 +783,38 @@
         let drawBlue = currentDraw.blue;
         let hasWin = false, hasComparable = false, totalWinMoney = 0;
         let bodyHtml = `<div style="font-size:13px;color:#666;margin-bottom:15px;text-align:center;">第 <b>${currentDraw.code}</b> 期开奖：<br><span style="color:#e53935;font-weight:bold;">${drawRed.map(n=>String(n).padStart(2,'0')).join(' ')}</span> <span style="color:#1e88e5;font-weight:bold;">+ ${String(drawBlue).padStart(2,'0')}</span></div>`;
+
         myWatchlist.forEach((ticket, index) => {
+            // 刚在本期开奖后添加的注，参与下一期，本期跳过比对
             if (!ticket.isInfinite && ticket.issueWhenAdded === currentDraw.code) {
                 if (!isAuto) bodyHtml += `<div style="border-top:1px dashed #ccc;padding-top:10px;margin-top:10px;color:#1e88e5;"><span style="font-weight:bold;">第 ${index+1} 注：等待开奖</span><div style="font-size:12px;">该注是第 ${ticket.issueWhenAdded} 期开奖后添加的，将参与下一期开奖。</div></div>`;
                 return;
             }
             hasComparable = true;
+
             let allReds = [...(ticket.dans || []), ...ticket.tuos];
             let hitRed = allReds.filter(n => drawRed.includes(n)).length;
-            let hitBlue = ticket.blue.some(n => drawBlue.includes(n)) ? 1 : 0;
+            let hitBlue = ticket.blue.some(n => drawBlue === n) ? 1 : 0;
             let prize = getPrizeLevel(hitRed, hitBlue);
             let alreadySettled = (ticket.lastWinIssue === currentDraw.code);
-            if (ticket.isInfinite) ticket.issueWhenAdded = currentDraw.code;
+
             if (prize) {
                 hasWin = true;
                 let winMoney = prize.money * ticket.multiple;
-                if (!alreadySettled) { totalWinMoney += winMoney; ticket.lastWinIssue = currentDraw.code; }
+                // 同一期同一注只结算一次，避免重复入账
+                if (!alreadySettled) {
+                    totalWinMoney += winMoney;
+                    ticket.lastWinIssue = currentDraw.code;
+                }
                 bodyHtml += `<div style="border-top:1px dashed #ccc;padding-top:10px;margin-top:10px;"><span class="prize-level">🎉 第 ${index+1} 注：包含 ${prize.level} (约 ￥${winMoney})</span><div style="font-size:12px;color:#555;">命中红球 ${hitRed} 个，蓝球 ${hitBlue} 个</div>${ticket.multiple > 1 ? `<div style="font-size:12px;color:var(--gold-color);">(已计算 ${ticket.multiple} 倍)</div>` : ''}</div>`;
             } else if (!isAuto) {
                 bodyHtml += `<div style="border-top:1px dashed #ccc;padding-top:10px;margin-top:10px;color:#999;"><span style="font-weight:bold; color:#333;">第 ${index+1} 注：未中奖</span><div style="font-size:12px;">命中红球 ${hitRed} 个，蓝球 ${hitBlue} 个</div></div>`;
             }
         });
+
+        // 奖金入账：无论自动还是手动比对，只要本期有新中奖就累计进盈亏
         if (totalWinMoney > 0) updateLedger(0, totalWinMoney);
+
         if (hasWin) {
             document.getElementById('modalTitle').innerText = "🎉 恭喜您中奖啦！";
             document.getElementById('modalContentBox').classList.add('win-bg');
@@ -766,6 +831,7 @@
             document.getElementById('modalBody').innerHTML = bodyHtml + `<div style="text-align:center;color:#999;margin-top:20px;">目前所有的追号都在等待下一期开奖，请耐心等待哦。</div>`;
             document.getElementById('modal').style.display = 'flex';
         }
+
         localStorage.setItem('ssq_watchlist', JSON.stringify(myWatchlist));
         renderWatchlist();
     }
@@ -886,7 +952,7 @@
         selectedDans.sort((a,b) => a-b); selectedTuos.sort((a,b) => a-b); selectedBlues.sort((a,b) => a-b);
         let multiple = parseInt(document.getElementById('multiple').value);
         let ticket = { dans: [...selectedDans], tuos: [...selectedTuos], blue: [...selectedBlues], multiple: multiple, isInfinite: false };
-        if (myWatchlist.some(w => w.dans.join() === ticket.dans.join() && w.tuos.join() === ticket.tuos.join() && w.blue.join() === ticket.blue.join())) { showToast("这注号码已经在追号列表里了"); return; }
+        if (myWatchlist.some(w => (w.dans||[]).join() === ticket.dans.join() && w.tuos.join() === ticket.tuos.join() && w.blue.join() === ticket.blue.join())) { showToast("这注号码已经在追号列表里了"); return; }
         ticket.issueWhenAdded = currentDraw ? currentDraw.code : "0";
         myWatchlist.push(ticket);
         localStorage.setItem('ssq_watchlist', JSON.stringify(myWatchlist));
