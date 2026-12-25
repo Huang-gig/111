@@ -58,6 +58,10 @@
         .ball.gold { background: radial-gradient(circle at 35% 35%, var(--gold-glow), var(--gold-color)); box-shadow: inset -3px -3px 6px rgba(0,0,0,0.2), 0 3px 5px rgba(255,179,0,0.4); }
         .ball.blue { background: radial-gradient(circle at 35% 35%, var(--blue-glow), var(--blue-color)); box-shadow: inset -3px -3px 6px rgba(0,0,0,0.2), 0 3px 5px rgba(30,136,229,0.4); }
         .ball.plus { background: none; box-shadow: none; color: #999; width: 15px; font-size: 18px; }
+        /* 上期开出号码角标（机选结果球，右上角★） */
+        .last-mark { position: absolute; top: -4px; right: -4px; color: #ff3935; font-size: 12px; font-weight: bold; text-shadow: 0 0 2px #fff; }
+        /* 上期开出号码角标（手动选号盘，左上角★，避开右上角冷热标） */
+        .last-mark-left { position: absolute; top: -2px; left: -2px; font-size: 11px; color: #ff3935; font-weight: bold; }
         .action-btns { display: flex; gap: 6px; align-self: flex-end; margin-top: 5px;}
         .btn-small { padding: 6px 12px; border-radius: 6px; border: none; font-size: 13px; font-weight: bold; cursor: pointer; transition: 0.2s; }
         .btn-save { background: var(--gold-color); color: white; }
@@ -182,7 +186,7 @@
     <div class="hot-cold-card">
         <div class="hc-title">
             <span>近10期走势分析</span>
-            <span style="font-size: 12px; color: #999; font-weight: normal;">仅做参考</span>
+            <span style="font-size: 12px; color: #999; font-weight: normal;">★ 上期开出 | 🔥热 ❄️冷 仅参考</span>
         </div>
         <div class="hc-row">
             <div class="hc-label" style="color: #e53935;">🔥 红热</div>
@@ -573,6 +577,15 @@
         renderLedger();
     }
 
+    // ===== 上期（最新已开奖一期）开出号码判断 =====
+    // currentDraw 即最近一期已开奖结果；选号时它就是“上一期”
+    function isLastOpenRed(num) {
+        return currentDraw && Array.isArray(currentDraw.red) && currentDraw.red.includes(num);
+    }
+    function isLastOpenBlue(num) {
+        return currentDraw && currentDraw.blue === num;
+    }
+
     function getStreak(num, type, history) {
         let streak = 0;
         for (let i = 0; i < Math.min(3, history.length); i++) {
@@ -650,8 +663,8 @@
         document.getElementById('resultBox').style.display = 'block';
         currentPicks.forEach(ticket => {
             let isSaved = isWatchSaved(ticket);
-            let redHtml = ticket.tuos.map(n => `<span class="ball red">${String(n).padStart(2,'0')}</span>`).join('');
-            let blueHtml = ticket.blue.map(n => `<span class="ball blue">${String(n).padStart(2,'0')}</span>`).join('');
+            let redHtml = ticket.tuos.map(n => `<span class="ball red">${String(n).padStart(2,'0')}${isLastOpenRed(n) ? '<span class="last-mark">★</span>' : ''}</span>`).join('');
+            let blueHtml = ticket.blue.map(n => `<span class="ball blue">${String(n).padStart(2,'0')}${isLastOpenBlue(n) ? '<span class="last-mark">★</span>' : ''}</span>`).join('');
             let notes = combination(ticket.tuos.length, 6) * ticket.blue.length;
             let price = notes * 2 * ticket.multiple;
             displayDiv.innerHTML += `<div class="result-item"><div class="result-top"><div class="ball-group">${redHtml}<span class="ball plus">+</span>${blueHtml}</div></div><div class="watch-bottom"><span class="price-tag">${ticket.multiple}倍 | ${notes}注 | ￥${price}元</span><div class="action-btns"><button class="btn-small btn-copy" onclick='copyTicket(${JSON.stringify(ticket)})'>复制</button><button class="btn-small btn-save" onclick='saveWatch(${JSON.stringify(ticket)})' ${isSaved ? 'disabled' : ''}>${isSaved ? '已追号' : '⭐ 追号'}</button></div></div></div>`;
@@ -868,7 +881,8 @@
             let mark = '';
             if (hotReds.includes(i)) mark = `<span class="hot-mark">🔥</span>`;
             if (coldReds.includes(i)) mark = `<span class="cold-mark">❄️</span>`;
-            btn.innerHTML = `${String(i).padStart(2, '0')}${mark}`;
+            let lastMark = isLastOpenRed(i) ? `<span class="last-mark-left">★</span>` : '';
+            btn.innerHTML = `${lastMark}${String(i).padStart(2, '0')}${mark}`;
             btn.onclick = () => toggleRed(i, isDanMode);
             redGrid.appendChild(btn);
         }
@@ -882,7 +896,8 @@
             let mark = '';
             if (hotBlues.includes(i)) mark = `<span class="hot-mark">🔥</span>`;
             if (coldBlues.includes(i)) mark = `<span class="cold-mark">❄️</span>`;
-            btn.innerHTML = `${String(i).padStart(2, '0')}${mark}`;
+            let lastMark = isLastOpenBlue(i) ? `<span class="last-mark-left">★</span>` : '';
+            btn.innerHTML = `${lastMark}${String(i).padStart(2, '0')}${mark}`;
             btn.onclick = () => toggleBlue(i);
             blueGrid.appendChild(btn);
         }
